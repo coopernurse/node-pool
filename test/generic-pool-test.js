@@ -257,6 +257,45 @@ tap.test("tests drain", function(t) {
     });
 });
 
+tap.test("drain waits for every queued priority request", function(t) {
+  const pool = createPool(
+    {
+      create: () => Promise.resolve({}),
+      destroy: () => Promise.resolve()
+    },
+    { max: 1, priorityRange: 2 }
+  );
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+
+  return pool.acquire().then(first => {
+    const lowPriority = pool.acquire(1);
+    const highPriority = pool.acquire(0);
+    let drained = false;
+    const drain = pool.drain().then(() => {
+      drained = true;
+    });
+
+    // Expire the oldest, lower-priority request while the other is still queued.
+    pool._waitingClientsQueue.tail._fireTimeout();
+    return lowPriority
+      .then(
+        () => t.fail("expected the low-priority request to time out"),
+        error => t.equal(error.name, "TimeoutError")
+      )
+      .then(tick)
+      .then(() => pool.release(first))
+      .then(() => highPriority)
+      .then(next =>
+        tick().then(() => {
+          t.equal(drained, false, "drain must wait for the second loan");
+          return pool.release(next);
+        })
+      )
+      .then(() => drain)
+      .then(() => pool.clear());
+  });
+});
+
 tap.test("clear promise resolves with no value", function(t) {
   let resources = [];
   const factory = {
